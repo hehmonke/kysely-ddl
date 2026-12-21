@@ -293,6 +293,50 @@ Collisions are caught too: two objects on the same columns, an index named like
 a unique constraint, a check or an index with neither columns nor a name, two
 properties mapping to the same database name.
 
+### Extending a table: `extends`
+
+A package that keeps its own rows, sessions in an auth library say, can ship the
+table as a base, and a project builds its table on it with `extends`:
+
+```ts
+// in the library
+export const userBaseTable = defineTable({
+  name: 'user',
+  columns: t => ({
+    id: t.uuid().notNull().default(sql`gen_random_uuid()`),
+    email: t.varchar().notNull(),
+  }),
+  primaryKey: { columns: ['id'] },
+  uniques: [{ columns: ['email'] }],
+});
+
+// in the project
+export const userTable = defineTable({
+  extends: userBaseTable,
+  columns: (t, base) => ({
+    ...base,
+    email: base.email.notNull(false),
+    nickname: t.varchar().notNull(),
+  }),
+  uniques: [{ columns: ['nickname'] }],
+});
+```
+
+The `columns` callback gets the base's builders as its second argument and
+returns the whole column set: a base column is kept by the spread, replaced by a
+property of the same name, or left out. `notNull(false)` takes `NOT NULL` back on a
+column taken this way. The name comes from the base unless `name` is given. The
+base's primary key, uniques, indexes, foreign keys and checks are inherited and
+resolved against the new columns, so their auto-names and the column names in
+their expressions follow the new table; the ones declared next to `extends` are
+added after them. A base constraint on a column left out is an error, and so is
+a primary key declared on both sides. The base itself is left as it was.
+
+The result is a plain table, so the snapshot and the migrations know nothing of
+`extends`. The base is a table too: when the project uses it unchanged, a
+schema file re-exports it, and `loadTables` reports a base and its extension
+exported side by side as two tables with the same name.
+
 ### Limitations
 
 Native enums, stored generated columns, schemas other than `public`, views,
