@@ -4,6 +4,20 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), ver
 
 ## [Unreleased]
 
+### Added
+
+- `extends` in `defineTable`: a table built on another one, a base a library
+  ships. The `columns` callback gets the base's builders as its second argument
+  and returns the whole column set, so a base column is kept, replaced or left
+  out. The name comes from the base unless `name` is given; the base's
+  constraints are inherited and resolved against the new columns and name. The
+  result is a plain table: snapshots and migrations do not change.
+- `.notNull(false)`: takes `NOT NULL` back, for a column taken from the base of
+  `extends`. `.notNull()` with no argument is `.notNull(true)`, as before.
+- `Table` has a third type parameter, the column builders as declared, exposed
+  as `table._.builders`; `TableConstraints` is the part of `TableOptions` other
+  than the name and the columns.
+
 ## [0.10.0] — 2026-11-01
 
 ### Added

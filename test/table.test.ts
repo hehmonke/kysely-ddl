@@ -299,6 +299,114 @@ describe('defineTable: expressions', () => {
   });
 });
 
+describe('defineTable: extends', () => {
+  const accountBase = defineTable({
+    name: 'account',
+    columns: t => ({
+      id: t.uuid().notNull(),
+      email: t.varchar().notNull(),
+      ownerId: t.uuid(),
+    }),
+    primaryKey: { columns: ['id'] },
+    uniques: [{ columns: ['email'] }],
+    foreignKeys: [{ columns: ['ownerId'], references: ref(userTable, ['id']) }],
+    checks: [{ expression: c => sql`${c.email} = lower(${c.email})` }],
+  });
+
+  test('the name, the columns and the constraints come from the base; own ones are added after them', () => {
+    const table = defineTable({
+      extends: accountBase,
+      columns: (t, base) => ({ ...base, nickname: t.varchar() }),
+      uniques: [{ columns: ['nickname'] }],
+      indexes: [{ columns: ['email', 'nickname'] }],
+    });
+
+    expect(table.spec.name).toBe('account');
+    expect(table.spec.columns.map(c => c.name)).toEqual(['id', 'email', 'owner_id', 'nickname']);
+    expect(table.spec.primaryKey).toEqual({ name: 'account_pk', columns: ['id'] });
+    expect(table.spec.uniques.map(u => u.name)).toEqual(['account_email_uq', 'account_nickname_uq']);
+    expect(table.spec.indexes.map(i => i.name)).toEqual(['account_email_nickname_idx']);
+    expect(table.spec.foreignKeys).toMatchObject([{ name: 'account_owner_id_fk', refTable: 'user', refColumns: ['id'] }]);
+    expect(table.spec.checks.map(c => c.name)).toEqual(['account_email_check']);
+  });
+
+  test('the base is left as it was', () => {
+    defineTable({ extends: accountBase, columns: (t, base) => ({ ...base, nickname: t.varchar() }) });
+
+    expect(accountBase.spec.columns.map(c => c.name)).toEqual(['id', 'email', 'owner_id']);
+    expect(accountBase.spec.uniques).toHaveLength(1);
+  });
+
+  test('a base column can be loosened with notNull(false)', () => {
+    const table = defineTable({
+      extends: accountBase,
+      columns: (_t, base) => ({ ...base, email: base.email.notNull(false) }),
+    });
+
+    expect(table.spec.columns.find(c => c.key === 'email')?.notNull).toBe(false);
+  });
+
+  test('base constraints are resolved against the new columns', () => {
+    const table = defineTable({
+      extends: accountBase,
+      columns: (t, base) => ({ ...base, email: t.varchar('mail').notNull() }),
+    });
+
+    expect(table.spec.uniques).toEqual([{ name: 'account_mail_uq', columns: ['mail'] }]);
+    expect(renderSql(table.spec.checks[0]!.expression)).toBe('"mail" = lower("mail")');
+  });
+
+  test('leaving out a column a base constraint needs is an error', () => {
+    expect(() =>
+      defineTable({
+        extends: accountBase,
+        columns: (_t, { email: _email, ...rest }) => rest,
+      }),
+    ).toThrow('account: no column email');
+  });
+
+  test('an own name replaces the base one, and the auto-names follow it', () => {
+    const table = defineTable({ name: 'member', extends: accountBase, columns: (_t, base) => base });
+
+    expect(table.spec.name).toBe('member');
+    expect(table.spec.primaryKey?.name).toBe('member_pk');
+    expect(table.spec.uniques.map(u => u.name)).toEqual(['member_email_uq']);
+  });
+
+  test('a plain table without a name is an error at runtime too', () => {
+    // @ts-expect-error the types ask for the name as well
+    expect(() => defineTable({ columns: t => ({ id: t.uuid() }) })).toThrow('a table needs a name');
+  });
+
+  test('a second primary key is an error', () => {
+    expect(() =>
+      defineTable({ extends: accountBase, columns: (_t, base) => base, primaryKey: { columns: ['email'] } }),
+    ).toThrow('the primary key comes from the base table');
+  });
+
+  test('an extended table can be extended in turn', () => {
+    const middle = defineTable({
+      extends: accountBase,
+      columns: (t, base) => ({ ...base, nickname: t.varchar() }),
+      uniques: [{ columns: ['nickname'] }],
+    });
+    const table = defineTable({
+      extends: middle,
+      columns: (t, base) => ({ ...base, bio: t.text() }),
+    });
+
+    expect(table.spec.columns.map(c => c.name)).toEqual(['id', 'email', 'owner_id', 'nickname', 'bio']);
+    expect(table.spec.uniques.map(u => u.name)).toEqual(['account_email_uq', 'account_nickname_uq']);
+  });
+
+  test('a table without the stored constraints, from an older copy of the package, cannot be extended', () => {
+    const old = { ...accountBase } as AnyTable;
+    delete (old as unknown as Record<symbol, unknown>)[Symbol.for('kysely-ddl.table.constraints')];
+
+    expect(() => defineTable({ extends: old, columns: () => ({}) })).toThrow('cannot be extended');
+  });
+});
+
 describe('isTable', () => {
   test('true for a table, false for anything shaped like one', () => {
     expect(isTable(userTable)).toBe(true);

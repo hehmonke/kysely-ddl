@@ -126,8 +126,17 @@ export class ColumnBuilder<T extends ColumnCfg = ColumnCfg> {
 
   constructor(readonly spec: ColumnSpec) {}
 
-  notNull(): BuilderFor<Update<T, { notNull: true }>> {
-    return next<T, { notNull: true }>(this, { notNull: true });
+  /**
+   * `NOT NULL`. `notNull(false)` takes it back: a fresh column is nullable
+   * already, this is for a column taken from the base table of `extends`.
+   */
+  // Two signatures, not a type parameter with a default: inside the `columns`
+  // callback TypeScript would infer the parameter from the expected return type,
+  // `notNull: boolean`, instead of taking the default.
+  notNull(): BuilderFor<Update<T, { notNull: true }>>;
+  notNull<const V extends boolean>(value: V): BuilderFor<Update<T, { notNull: V }>>;
+  notNull(value = true): AnyColumn {
+    return next<T, { notNull: boolean }>(this, { notNull: value });
   }
 
   default(value: DefaultValue): BuilderFor<Update<T, { hasDefault: true }>> {

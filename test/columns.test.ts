@@ -14,6 +14,12 @@ describe('column builders: one builder per column type', () => {
     expect('generatedAlwaysAsIdentity' in t.doublePrecision()).toBe(false);
   });
 
+  test('notNull(false) takes NOT NULL back and keeps the builder of the type', () => {
+    const column = t.timestamp().notNull().notNull(false);
+    expect(column.spec.notNull).toBe(false);
+    expect(column).toBeInstanceOf(TimestampColumnBuilder);
+  });
+
   test('the identity modifiers set the kind of identity and NOT NULL', () => {
     expect(t.integer().generatedAlwaysAsIdentity().spec).toMatchObject({ identity: 'always', notNull: true });
     expect(t.smallint().generatedByDefaultAsIdentity().spec).toMatchObject({ identity: 'byDefault', notNull: true });

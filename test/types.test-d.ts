@@ -466,3 +466,42 @@ defineTable({
   // @ts-expect-error no such column in the expression callback
   indexes: [{ name: 'x_idx', columns: [{ expression: c => sql`lower(${c.nope})` }] }],
 });
+
+// ── extends: a table built on another one ────────────────────────────────────
+
+const accountBase = defineTable({
+  name: 'account',
+  columns: t => ({ id: t.uuid().notNull().$type<UUID>(), email: t.varchar().notNull() }),
+  primaryKey: { columns: ['id'] },
+});
+
+const accountTable = defineTable({
+  extends: accountBase,
+  columns: (t, base) => ({ ...base, email: base.email.notNull(false), nickname: t.varchar().notNull() }),
+  // a base column and an own one are both known to the constraints
+  uniques: [{ columns: ['email', 'nickname'] }],
+});
+
+type AccountTable = InferKyselyTable<typeof accountTable>;
+
+export type ExtendsTests = [
+  // the name comes from the base
+  Expect<Equal<(typeof accountTable)['_']['name'], 'account'>>,
+  // base columns, a loosened one and an own one
+  Expect<Equal<Simplify<Selectable<AccountTable>>, { id: UUID; email: string | null; nickname: string }>>,
+];
+
+defineTable({
+  extends: accountBase,
+  columns: (_t, base) => base,
+  // @ts-expect-error no such column
+  uniques: [{ columns: ['nope'] }],
+});
+
+// a name or a table to extend
+// @ts-expect-error a plain table needs a name
+defineTable({ columns: t => ({ id: t.uuid() }) });
+
+// notNull(false) takes NOT NULL back in the types too
+const loosened = defineTable({ name: 'loosened', columns: t => ({ a: t.text().notNull().notNull(false), b: t.text().notNull(true) }) });
+export type NotNullTests = [Expect<Equal<Selectable<InferKyselyTable<typeof loosened>>, { a: string | null; b: string }>>];

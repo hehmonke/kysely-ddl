@@ -72,6 +72,7 @@ export type {
   ResolvedColumn,
   ResolvedColumnCfg,
   Table,
+  TableConstraints,
   TableOptions,
   TableSpec,
 } from './table/define.ts';

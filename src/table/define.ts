@@ -120,15 +120,19 @@ export interface TableSpec {
 export interface Table<
   TName extends string = string,
   TColumns extends Record<string, ResolvedColumnCfg> = Record<string, ResolvedColumnCfg>,
+  TBuilders extends Record<string, AnyColumn> = Record<string, AnyColumn>,
 > {
   readonly _: {
     readonly name: TName;
+    /** Type only: resolved columns, what the Kysely types are built from. */
     readonly columns: TColumns;
+    /** The column builders as declared, for a table that `extends` this one. */
+    readonly builders: TBuilders;
   };
   readonly spec: TableSpec;
 }
 
-export type AnyTable = Table<string, Record<string, ResolvedColumnCfg>>;
+export type AnyTable = Table<string, Record<string, ResolvedColumnCfg>, Record<string, AnyColumn>>;
 
 /**
  * The mark `isTable` looks for. `Symbol.for`, not a fresh symbol: a schema
@@ -136,6 +140,13 @@ export type AnyTable = Table<string, Record<string, ResolvedColumnCfg>>;
  * there must still be recognized here.
  */
 const TABLE_BRAND = Symbol.for('kysely-ddl.table');
+
+/**
+ * The constraints as declared, callbacks unresolved: a table that `extends` this
+ * one resolves them again against its own columns and name. Kept off the public
+ * type, like the brand.
+ */
+const TABLE_CONSTRAINTS = Symbol.for('kysely-ddl.table.constraints');
 
 /**
  * Is this a table? By the brand, not by the shape: `loadTables` walks whole
@@ -192,12 +203,42 @@ export function ref<T extends AnyTable>(
   return { table, columns };
 }
 
+/**
+ * `TBase` is the table given in `extends`, `never` when there is none.
+ *
+ * One interface for both forms, not two overloads: a call no overload matches is
+ * reported against one of them as a whole, and the error loses the property it is
+ * about.
+ */
 export interface TableOptions<
   TName extends string,
   TCols extends Record<string, AnyColumn>,
-> {
-  /** The table name in the database. Inferred as a literal; the Kysely interface keys come from it. */
-  readonly name: TName;
+  TBase extends AnyTable = never,
+> extends TableConstraints<TCols> {
+  /**
+   * The table name in the database. Inferred as a literal; the Kysely interface
+   * keys come from it. Required, unless the table `extends` another one: then the
+   * base's name is taken when this is not set.
+   */
+  readonly name?: TName;
+  /**
+   * A table to build this one on, a base a library ships, say:
+   *
+   * ```ts
+   * const userTable = defineTable({
+   *   extends: userBaseTable,
+   *   columns: (t, base) => ({ ...base, email: base.email.notNull(false), nickname: t.varchar() }),
+   *   uniques: [{ columns: ['nickname'] }],
+   * });
+   * ```
+   *
+   * The `columns` callback gets the base's builders and returns the whole column
+   * set, so a base column is kept, replaced or left out in plain code. The base's
+   * constraints are inherited and resolved against the new columns and name,
+   * auto-names included; the ones declared here are added after them. A base
+   * constraint on a column left out is an error, and so is a second primary key.
+   */
+  readonly extends?: TBase;
   /**
    * Columns are declared with a callback that receives the builder set:
    *
@@ -212,7 +253,14 @@ export interface TableOptions<
    * return type BEFORE it starts checking the rest of the literal, so `indexes`,
    * `uniques`, `foreignKeys` and `checks` are typed as usual.
    */
-  readonly columns: (t: ColumnBuilders) => TCols;
+  readonly columns: (t: ColumnBuilders, base: TBase['_']['builders']) => TCols;
+}
+
+/** `name` is required unless the table extends another one. */
+type NameRequired<TBase extends AnyTable> = [TBase] extends [never] ? { readonly name: string } : unknown;
+
+/** Everything but the name and the columns. */
+export interface TableConstraints<TCols extends Record<string, AnyColumn>> {
   readonly primaryKey?: {
     /** When not set, built as `{table}_pk`. */
     readonly name?: string;
@@ -283,17 +331,61 @@ function assertRenders(expression: Sql, what: string): void {
 
 // ── defineTable ──────────────────────────────────────────────────────────────
 
-export function defineTable<TName extends string, TCols extends Record<string, AnyColumn>>(
-  options: TableOptions<TName, TCols>,
-): Table<TName, ResolveColumns<TCols>> {
-  const name = options.name;
+/** Constraints with the column keys erased: what is stored on a table and resolved by `buildTable`. */
+type AnyConstraints = TableConstraints<Record<string, AnyColumn>>;
+
+// The parameters with defaults are inferred all the same; the defaults are for
+// what a call does not give: no `extends`, or no `name` next to it.
+export function defineTable<
+  TBase extends AnyTable = never,
+  TName extends string = TBase['_']['name'],
+  TCols extends Record<string, AnyColumn> = Record<string, AnyColumn>,
+>(options: TableOptions<TName, TCols, TBase> & NameRequired<TBase>): Table<TName, ResolveColumns<TCols>, TCols>;
+export function defineTable(options: TableOptions<string, Record<string, AnyColumn>, AnyTable>): AnyTable {
+  const base = options.extends;
+
+  if (base === undefined) {
+    if (options.name === undefined) {
+      throw new Error('defineTable: a table needs a name, or a table to extend');
+    }
+
+    return buildTable(options.name, options.columns(columnBuilders, {}), options);
+  }
+
+  const name = options.name ?? base.spec.name;
+  const inherited = (base as unknown as Record<symbol, AnyConstraints | undefined>)[TABLE_CONSTRAINTS];
+
+  if (inherited === undefined) {
+    throw new Error(
+      `${name}: table ${base.spec.name} cannot be extended, it was defined by a kysely-ddl ` +
+        'older than 0.11: update the package that defines it.',
+    );
+  }
+
+  const own: AnyConstraints = options;
+
+  if (inherited.primaryKey !== undefined && own.primaryKey !== undefined) {
+    throw new Error(`${name}: the primary key comes from the base table, it cannot be declared again`);
+  }
+
+  return buildTable(name, options.columns(columnBuilders, base._.builders), {
+    primaryKey: own.primaryKey ?? inherited.primaryKey,
+    uniques: [...(inherited.uniques ?? []), ...(own.uniques ?? [])],
+    indexes: [...(inherited.indexes ?? []), ...(own.indexes ?? [])],
+    foreignKeys: [...(inherited.foreignKeys ?? []), ...(own.foreignKeys ?? [])],
+    checks: [...(inherited.checks ?? []), ...(own.checks ?? [])],
+  });
+}
+
+function buildTable(name: string, builders: Record<string, AnyColumn>, options: AnyConstraints): AnyTable {
+  type TCols = Record<string, AnyColumn>;
   assertIdentifier(name, 'table');
 
   const columns: ResolvedColumn[] = [];
   const dbName: Record<string, string> = {};
   const refs: Record<string, Sql> = {};
 
-  for (const [key, builder] of Object.entries(options.columns(columnBuilders))) {
+  for (const [key, builder] of Object.entries(builders)) {
     const resolved = builder.spec.name ?? toSnakeCase(key);
     assertIdentifier(resolved, `${name}.${key}`);
 
@@ -573,10 +665,21 @@ export function defineTable<TName extends string, TCols extends Record<string, A
 
   const spec: TableSpec = { name, columns, primaryKey, uniques, indexes, foreignKeys, checks };
 
-  // the brand is not part of `Table`: it is how `isTable` recognizes the object,
-  // not something to write by hand, so it stays out of the public type
-  return { _: { name, columns: {} as ResolveColumns<TCols> }, spec, [TABLE_BRAND]: true } as Table<
-    TName,
-    ResolveColumns<TCols>
-  >;
+  // the brand and the constraints are not part of `Table`: the first is how
+  // `isTable` recognizes the object, the second is for `extends`, neither is
+  // something to write by hand, so they stay out of the public type
+  const constraints: AnyConstraints = {
+    primaryKey: options.primaryKey,
+    uniques: options.uniques,
+    indexes: options.indexes,
+    foreignKeys: options.foreignKeys,
+    checks: options.checks,
+  };
+
+  return {
+    _: { name, columns: {}, builders },
+    spec,
+    [TABLE_BRAND]: true,
+    [TABLE_CONSTRAINTS]: constraints,
+  } as AnyTable;
 }
